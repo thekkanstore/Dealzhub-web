@@ -3,13 +3,15 @@ import { useNavigate } from 'react-router-dom';
 import VendorDetailsForm from '../../components/vendor/VendorDetailsForm';
 import SubscriptionPlanModal from '../../components/vendor/SubscriptionPlanModal';
 import { useAppContext } from '../../context/AppContext';
-import { getStoreByUserId, updateStore } from '../../services/firestore';
+import { getStoreByUserId, updateStore, updateUserRole } from '../../services/firestore';
+import { clearStoreCache } from '../../services/storeFirestoreService';
 import { uploadImageToStorage } from '../../services/firebaseStorageService';
-import { createCashfreeOrder, initiateCashfreeWebCheckout } from '../../services/cashfreeService';
+import { createCashfreeOrder, initiateCashfreeWebCheckout, verifyCashfreeOrder } from '../../services/cashfreeService';
 import { ArrowLeft, Sparkles, AlertTriangle, CreditCard, ShieldCheck, Loader2 } from 'lucide-react';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import { toast } from '../../utils/toast';
 import { serverTimestamp } from 'firebase/firestore';
+import { getStoreSubscriptionState } from '../../utils/storeStatusUtils';
 
 const EditStorePage = () => {
   const { user } = useAppContext();
@@ -23,12 +25,15 @@ const EditStorePage = () => {
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
-    const fetchStoreData = async () => {
+    let isCancelled = false;
+    const fetchStoreData = async (showSpinner = true) => {
       if (user) {
+        if (showSpinner) setLoading(true);
         try {
           const currentUserId = user?.uid || user?.providerData?.[0]?.uid;
           const userEmail = user?.email || user?.providerData?.[0]?.email;
           const storeData = await getStoreByUserId(currentUserId, userEmail);
+          if (isCancelled) return;
           if (storeData) {
             setStore(storeData);
             setInitialStoreData({
@@ -48,15 +53,78 @@ const EditStorePage = () => {
         } catch (error) {
           console.error('Error fetching store data:', error);
         } finally {
-          setLoading(false);
+          if (showSpinner && !isCancelled) {
+            setLoading(false);
+          }
         }
       } else {
         navigate('/login');
       }
     };
 
-    fetchStoreData();
+    fetchStoreData(true);
+
+    const handleFocus = () => {
+      if (document.visibilityState === 'visible') {
+        fetchStoreData(false);
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleFocus);
+
+    return () => {
+      isCancelled = true;
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleFocus);
+    };
   }, [user, navigate]);
+
+  // Auto-reconcile pending payment order if Cashfree already marks it PAID
+  useEffect(() => {
+    const subState = getStoreSubscriptionState(store);
+    if (!store?.id || !subState.isPaymentPending || !store?.paymentOrderId) return;
+    let isCancelled = false;
+
+    const reconcile = async () => {
+      try {
+        const orderDetails = await verifyCashfreeOrder(store.paymentOrderId);
+        if (orderDetails?.order_status === 'PAID' && !isCancelled) {
+          const { doc, setDoc } = await import('firebase/firestore');
+          const { db } = await import('../../firebase');
+          const plan = store.subscriptionPlan || '12_months';
+          const days = plan === '3_months' ? 90 : 365;
+          const startDate = new Date();
+          const endDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+          await setDoc(doc(db, 'stores', store.id), {
+            paymentStatus: 'PAID',
+            vendorStatus: 'approved',
+            subscriptionStartDate: startDate,
+            subscriptionEndDate: endDate,
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+
+          if (store.userId || store.email) {
+            await updateUserRole(store.userId, 'vendor', store.email);
+          }
+          clearStoreCache(store.id);
+          const currentUserId = user?.uid || user?.providerData?.[0]?.uid;
+          const userEmail = user?.email || user?.providerData?.[0]?.email;
+          const refreshed = await getStoreByUserId(currentUserId, userEmail);
+          if (!isCancelled && refreshed) {
+            setStore(refreshed);
+          }
+        }
+      } catch {
+        // Order not yet paid
+      }
+    };
+
+    reconcile();
+    return () => {
+      isCancelled = true;
+    };
+  }, [store?.id, store?.paymentOrderId, user]);
 
   const handleSubmit = async (formData) => {
     if (user && initialStoreData) {
@@ -143,16 +211,9 @@ const EditStorePage = () => {
       const orderId = `order_${activeStoreId}_${timestamp}`;
       const returnUrl = `${window.location.origin}/payment-status?order_id=${orderId}`;
 
-      if (targetStoreRef) {
-        await setDoc(targetStoreRef, {
-          paymentStatus: 'pending',
-          subscriptionPlan: planId,
-          subscriptionAmount: amount,
-          paymentOrderId: orderId,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
-      }
+      const subState = getStoreSubscriptionState(store);
 
+      // Create Cashfree order FIRST so failed API calls never overwrite store paymentStatus
       const cashfreeOrder = await createCashfreeOrder({
         orderId,
         orderAmount: amount,
@@ -163,7 +224,22 @@ const EditStorePage = () => {
       });
 
       if (cashfreeOrder && cashfreeOrder.payment_session_id) {
+        if (targetStoreRef) {
+          const updateFields = {
+            subscriptionPlan: planId,
+            subscriptionAmount: amount,
+            paymentOrderId: orderId,
+            updatedAt: serverTimestamp(),
+          };
+          if (!subState.isPaid) {
+            updateFields.paymentStatus = 'pending';
+          }
+          await setDoc(targetStoreRef, updateFields, { merge: true });
+          clearStoreCache(targetStoreRef.id);
+        }
         await initiateCashfreeWebCheckout(cashfreeOrder.payment_session_id);
+      } else {
+        throw new Error('Could not obtain Cashfree payment session ID.');
       }
     } catch (error) {
       console.error('Payment launch error:', error);
@@ -190,19 +266,13 @@ const EditStorePage = () => {
     return <div className="flex justify-center items-center h-screen">No store data available to edit.</div>;
   }
 
-  // Subscription calculation logic
-  const isPendingStatus = store.vendorStatus?.toLowerCase() === 'pending';
-  const isPaymentPending = store.paymentStatus === 'pending' || store.paymentStatus === 'FAILED' || (isPendingStatus && store.paymentStatus !== 'PAID');
-
-  let subscriptionEndDate = null;
-  if (store.subscriptionEndDate) {
-    subscriptionEndDate = store.subscriptionEndDate.toDate
-      ? store.subscriptionEndDate.toDate()
-      : new Date(store.subscriptionEndDate);
-  }
-
-  const isExpired = subscriptionEndDate ? new Date() > subscriptionEndDate : false;
-  const isActive = !isPaymentPending && !isExpired && subscriptionEndDate;
+  // Unified subscription calculation logic (aligned with StorePage & Mobile)
+  const {
+    isPaymentPending,
+    subscriptionEndDate,
+    isExpired,
+    isActive,
+  } = getStoreSubscriptionState(store);
 
   const formattedEndDate = subscriptionEndDate ? subscriptionEndDate.toLocaleDateString('en-IN', {
     day: 'numeric',

@@ -8,6 +8,7 @@ import { uploadMultipleImages } from '../../services/firebaseStorageService';
 import { getCategoryById } from '../../services/firestore';
 import { ArrowLeft } from 'lucide-react';
 import { toast } from '../../utils/toast';
+import { getStoreSubscriptionState } from '../../utils/storeStatusUtils';
 
 // Utility function to convert to snake_case
 function toSnakeCase(str) {
@@ -166,14 +167,24 @@ const AddProductPage = () => {
     );
   }
 
-  if (storeData && storeData.vendorStatus?.toLowerCase() === 'pending') {
+  const storeSubState = storeData ? getStoreSubscriptionState(storeData) : null;
+  if (storeData && storeSubState && !storeSubState.canManageProducts) {
+    const title = storeSubState.isPaymentPending
+      ? 'Payment Required'
+      : storeSubState.isExpired
+        ? 'Subscription Expired'
+        : 'Pending Approval';
+    const message = storeSubState.isPaymentPending
+      ? 'Complete your store subscription payment before adding products.'
+      : storeSubState.isExpired
+        ? 'Your subscription has expired. Renew your plan to add products.'
+        : 'Wait for approval to add product.';
+
     return (
       <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
         <div className="bg-white rounded-2xl shadow-lg p-8 max-w-md w-full text-center">
-          <h2 className="text-2xl font-bold text-gray-900 mb-4">Pending Approval</h2>
-          <p className="text-gray-600 mb-8">
-            Wait for approval to add product.
-          </p>
+          <h2 className="text-2xl font-bold text-gray-900 mb-4">{title}</h2>
+          <p className="text-gray-600 mb-8">{message}</p>
           <button
             onClick={() => navigate(`/vendor/${storeId}`)}
             className="w-full bg-primaryButtonBackgroundColor text-white border border-gray-200 font-semibold py-3 px-6 rounded-full shadow-sm hover:shadow-md transition-all duration-300 ease-in-out hover:scale-[1.02] active:scale-[0.98]"
