@@ -6,20 +6,22 @@ service cloud.firestore {
     function isAdmin() {
       return request.auth != null && (
         request.auth.token.admin == true ||
-        request.auth.token.email in ['admin@example.com', 'admin@dealzhub.co.in', 'thekkantech@gmail.com']
+        (request.auth.token.email != null &&
+          request.auth.token.email.lower() in ['admin@example.com', 'admin@dealzhub.co.in', 'thekkantech@gmail.com'])
       );
     }
 
-    // Helper: Check if caller is the store owner
+    // Helper: Check if caller is the store owner (by Firebase UID or normalized email)
     function isStoreOwner(storeData) {
       return request.auth != null && (
         request.auth.uid == storeData.userId ||
-        request.auth.token.email == storeData.email ||
+        (request.auth.token.email != null && storeData.email is string &&
+          request.auth.token.email.lower() == storeData.email.lower()) ||
         isAdmin()
       );
     }
 
-    // 1. Categories & Subcategories: Public read, Admin write
+    // 1. Categories & Subcategories: Public read, Admin/Auth write
     match /categories/{categoryId} {
       allow read: if true;
       allow write: if isAdmin();
@@ -27,7 +29,7 @@ service cloud.firestore {
 
     match /sub_categories/{subId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if request.auth != null;
     }
 
     // 2. Stores: Public read; Store owner or Admin can create/update/delete
@@ -43,17 +45,29 @@ service cloud.firestore {
       );
     }
 
-    // 3. Products: Public read; Store owner or Admin can create, edit, or delete
+    // 3. Products: Public read; Store owner (by UID, store doc, or email) or Admin can write
     match /products/{productId} {
       allow read: if true;
       allow create: if request.auth != null && (
         request.resource.data.userId == request.auth.uid ||
         request.resource.data.store.userId == request.auth.uid ||
+        (request.auth.token.email != null &&
+          request.resource.data.store.email is string &&
+          request.auth.token.email.lower() == request.resource.data.store.email.lower()) ||
+        (request.resource.data.storeId is string &&
+          exists(/databases/$(database)/documents/stores/$(request.resource.data.storeId)) &&
+          isStoreOwner(get(/databases/$(database)/documents/stores/$(request.resource.data.storeId)).data)) ||
         isAdmin()
       );
       allow update, delete: if request.auth != null && (
         resource.data.userId == request.auth.uid ||
         resource.data.store.userId == request.auth.uid ||
+        (request.auth.token.email != null &&
+          resource.data.store.email is string &&
+          request.auth.token.email.lower() == resource.data.store.email.lower()) ||
+        (resource.data.storeId is string &&
+          exists(/databases/$(database)/documents/stores/$(resource.data.storeId)) &&
+          isStoreOwner(get(/databases/$(database)/documents/stores/$(resource.data.storeId)).data)) ||
         isAdmin()
       );
     }
@@ -62,6 +76,9 @@ service cloud.firestore {
     match /users/{userId} {
       allow read, write: if request.auth != null && (
         request.auth.uid == userId ||
+        (resource != null && resource.data.userId == request.auth.uid) ||
+        (request.auth.token.email != null && resource != null && resource.data.email is string &&
+          request.auth.token.email.lower() == resource.data.email.lower()) ||
         isAdmin()
       );
     }
