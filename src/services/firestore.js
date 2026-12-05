@@ -1,7 +1,7 @@
 import { collection, getDocs, doc, getDoc, addDoc, updateDoc, setDoc, query, where, limit, startAfter, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { FireStoreCollections } from "../config/common";
-import { clearStoreCache, generateUniqueStoreSlug } from './storeFirestoreService';
+import { clearStoreCache, generateUniqueStoreSlug, getStoreByUserId as getStoreByUserIdUnified } from './storeFirestoreService';
 
 export const getActiveCategories = async () => {
   try {
@@ -315,52 +315,7 @@ export const updateUserProfile = async (userId, userData, userEmail = null) => {
 };
 
 export const getStoreByUserId = async (userId, userEmail = null) => {
-  if (!userId && !userEmail) return null;
-  try {
-    const storesCollectionRef = collection(db, "stores");
-
-    if (userId) {
-      const q = query(
-        storesCollectionRef,
-        where("userId", "==", userId),
-        limit(1)
-      );
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        const docSnap = snap.docs[0];
-        return {
-          id: docSnap.id,
-          ...docSnap.data(),
-        };
-      }
-    }
-
-    if (userEmail) {
-      const rawEmail = userEmail;
-      const normalizedEmail = userEmail.trim().toLowerCase();
-      const emailsToCheck = Array.from(new Set([rawEmail, normalizedEmail].filter(Boolean)));
-      for (const emailVal of emailsToCheck) {
-        const qEmail = query(
-          storesCollectionRef,
-          where("email", "==", emailVal),
-          limit(1)
-        );
-        const emailSnap = await getDocs(qEmail);
-        if (!emailSnap.empty) {
-          const docSnap = emailSnap.docs[0];
-          return {
-            id: docSnap.id,
-            ...docSnap.data(),
-          };
-        }
-      }
-    }
-
-    return null;
-  } catch (error) {
-    console.error("Error fetching store by userId:", error);
-    return null;
-  }
+  return await getStoreByUserIdUnified(userId, userEmail);
 };
 
 export const updateStore = async (userId, storeData, userEmail = null) => {

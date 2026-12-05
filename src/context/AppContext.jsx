@@ -41,8 +41,8 @@ export const AppProvider = ({ children }) => {
       setUser(currentUser);
       if (currentUser) {
         const uid = currentUser.uid || currentUser.providerData?.[0]?.uid;
-        // Fetch user-specific data like favorites and store-level carts
-        const userData = await getUserData(uid);
+        // Fetch user-specific data like favorites and store-level carts (with email fallback)
+        const userData = await getUserData(uid, currentUser.email);
         if (userData) {
           setFavorites(userData.favorites || []);
 

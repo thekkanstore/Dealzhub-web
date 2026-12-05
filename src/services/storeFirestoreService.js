@@ -1,8 +1,24 @@
 import { doc, getDoc, collection, query, where, getDocs, updateDoc, limit, documentId } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, auth } from '../firebase';
 import { FireStoreCollections } from '../config/common';
 
 const storeCache = new Map();
+const CACHE_TTL_MS = 30 * 1000;
+
+const getCachedStore = (key) => {
+  const entry = storeCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.timestamp > CACHE_TTL_MS) {
+    storeCache.delete(key);
+    return null;
+  }
+  return entry.data;
+};
+
+const setCachedStore = (key, data) => {
+  if (!key || !data) return;
+  storeCache.set(key, { data, timestamp: Date.now() });
+};
 
 /**
  * Clears the in-memory store cache
@@ -20,7 +36,7 @@ export const clearStoreCache = (storeId) => {
  * Fetches multiple stores by IDs in batches of up to 30, utilizing storeCache.
  * Returns a Map of storeId -> storeData.
  */
-export const getStoresByIds = async (storeIds = []) => {
+export const getStoresByIds = async (storeIds = [], forceRefresh = false) => {
   const result = new Map();
   if (!storeIds || storeIds.length === 0) return result;
 
@@ -28,8 +44,9 @@ export const getStoresByIds = async (storeIds = []) => {
   const missingIds = [];
 
   for (const id of uniqueIds) {
-    if (storeCache.has(id)) {
-      result.set(id, storeCache.get(id));
+    const cached = !forceRefresh ? getCachedStore(id) : null;
+    if (cached) {
+      result.set(id, cached);
     } else {
       missingIds.push(id);
     }
@@ -51,7 +68,7 @@ export const getStoresByIds = async (storeIds = []) => {
       const snap = await getDocs(q);
       snap.forEach((docSnap) => {
         const storeData = { id: docSnap.id, ...docSnap.data() };
-        storeCache.set(docSnap.id, storeData);
+        setCachedStore(docSnap.id, storeData);
         result.set(docSnap.id, storeData);
       });
     } catch (err) {
@@ -59,7 +76,7 @@ export const getStoresByIds = async (storeIds = []) => {
       // Fallback to individual getStoreById for this chunk
       await Promise.all(
         chunk.map(async (id) => {
-          const store = await getStoreById(id);
+          const store = await getStoreById(id, forceRefresh);
           if (store) result.set(id, store);
         })
       );
@@ -159,7 +176,7 @@ export const resolveOrAssignStoreSlug = async (store) => {
       await updateDoc(storeDocRef, { slug: uniqueSlug, storeUrl });
       store.slug = uniqueSlug;
       store.storeUrl = storeUrl;
-      storeCache.set(store.id, { ...store, slug: uniqueSlug, storeUrl });
+      setCachedStore(store.id, { ...store, slug: uniqueSlug, storeUrl });
     } catch (err) {
       console.warn('Could not persist unique slug and storeUrl to store doc:', err);
     }
@@ -176,8 +193,9 @@ export const resolveOrAssignStoreSlug = async (store) => {
  */
 export const getStoreById = async (storeId, forceRefresh = false) => {
   if (!storeId) return null;
-  if (!forceRefresh && storeCache.has(storeId)) {
-    return storeCache.get(storeId);
+  if (!forceRefresh) {
+    const cached = getCachedStore(storeId);
+    if (cached) return cached;
   }
   try {
     const storeDocRef = doc(db, FireStoreCollections.STORES, storeId);
@@ -185,7 +203,7 @@ export const getStoreById = async (storeId, forceRefresh = false) => {
 
     if (storeDocSnap.exists()) {
       const storeData = { id: storeDocSnap.id, ...storeDocSnap.data() };
-      storeCache.set(storeId, storeData);
+      setCachedStore(storeId, storeData);
       return storeData;
     } else {
       console.warn(`No store found with ID: ${storeId}`);
@@ -198,37 +216,73 @@ export const getStoreById = async (storeId, forceRefresh = false) => {
 };
 
 export const getStoreByUserId = async (userId, userEmail = null) => {
-  if (!userId && !userEmail) return null;
   try {
-    const storesRef = collection(db, 'stores');
-    if (userId) {
-      const q = query(storesRef, where('userId', '==', userId));
-      const snapshot = await getDocs(q);
+    const currentAuth = auth.currentUser;
+    const idCandidates = new Set(
+      [
+        userId,
+        currentAuth?.uid,
+        ...(Array.isArray(currentAuth?.providerData) ? currentAuth.providerData.map(p => p?.uid) : []),
+      ].filter(Boolean)
+    );
+    const emailCandidates = new Set(
+      [
+        userEmail,
+        typeof userEmail === 'string' ? userEmail.trim().toLowerCase() : null,
+        currentAuth?.email,
+        currentAuth?.email ? currentAuth.email.trim().toLowerCase() : null,
+        ...(Array.isArray(currentAuth?.providerData)
+          ? currentAuth.providerData.flatMap(p => (p?.email ? [p.email, p.email.trim().toLowerCase()] : []))
+          : []),
+      ].filter(Boolean)
+    );
 
-      if (!snapshot.empty) {
-        const storeDoc = snapshot.docs[0];
+    if (idCandidates.size === 0 && emailCandidates.size === 0) return null;
+
+    // Also resolve linked legacy user document IDs/emails if present
+    try {
+      const usersRef = collection(db, 'users');
+      for (const idVal of Array.from(idCandidates).slice(0, 3)) {
+        const uDoc = await getDoc(doc(db, 'users', idVal));
+        if (uDoc.exists()) {
+          const uData = uDoc.data();
+          if (uData?.id) idCandidates.add(uData.id);
+          if (uData?.userId) idCandidates.add(uData.userId);
+          if (uData?.email) {
+            emailCandidates.add(uData.email);
+            emailCandidates.add(String(uData.email).trim().toLowerCase());
+          }
+          break;
+        }
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+
+    const storesRef = collection(db, 'stores');
+    const uniqueIds = Array.from(idCandidates).slice(0, 10);
+    if (uniqueIds.length > 0) {
+      const qIds = query(storesRef, where('userId', 'in', uniqueIds), limit(1));
+      const snapIds = await getDocs(qIds);
+      if (!snapIds.empty) {
+        const storeDoc = snapIds.docs[0];
         return {
           id: storeDoc.id,
-          ...storeDoc.data()
+          ...storeDoc.data(),
         };
       }
     }
 
-    if (userEmail) {
-      const rawEmail = userEmail;
-      const normalizedEmail = userEmail.trim().toLowerCase();
-      const emailsToCheck = Array.from(new Set([rawEmail, normalizedEmail].filter(Boolean)));
-      for (const emailVal of emailsToCheck) {
-        const qEmail = query(storesRef, where('email', '==', emailVal));
-        const snapshotEmail = await getDocs(qEmail);
-
-        if (!snapshotEmail.empty) {
-          const storeDoc = snapshotEmail.docs[0];
-          return {
-            id: storeDoc.id,
-            ...storeDoc.data()
-          };
-        }
+    const uniqueEmails = Array.from(emailCandidates).slice(0, 10);
+    if (uniqueEmails.length > 0) {
+      const qEmails = query(storesRef, where('email', 'in', uniqueEmails), limit(1));
+      const snapEmails = await getDocs(qEmails);
+      if (!snapEmails.empty) {
+        const storeDoc = snapEmails.docs[0];
+        return {
+          id: storeDoc.id,
+          ...storeDoc.data(),
+        };
       }
     }
 
@@ -242,13 +296,14 @@ export const getStoreByUserId = async (userId, userEmail = null) => {
 /**
  * Fetches a store document matching a shop URL slug (e.g. 'test-store' or 'test-store-1')
  */
-export const getStoreBySlug = async (slug) => {
+export const getStoreBySlug = async (slug, forceRefresh = false) => {
   if (!slug) return null;
   try {
     const cleanSlug = slug.toLowerCase().trim();
     // Check if slug is directly the doc id in cache
-    if (storeCache.has(cleanSlug)) {
-      return storeCache.get(cleanSlug);
+    if (!forceRefresh) {
+      const cached = getCachedStore(cleanSlug);
+      if (cached) return cached;
     }
     const storesRef = collection(db, FireStoreCollections.STORES);
 
@@ -259,8 +314,8 @@ export const getStoreBySlug = async (slug) => {
       if (!snapSlug.empty) {
         const docSnap = snapSlug.docs[0];
         const storeData = { id: docSnap.id, ...docSnap.data() };
-        storeCache.set(docSnap.id, storeData);
-        storeCache.set(cleanSlug, storeData);
+        setCachedStore(docSnap.id, storeData);
+        setCachedStore(cleanSlug, storeData);
         return storeData;
       }
     } catch (queryErr) {
@@ -273,8 +328,8 @@ export const getStoreBySlug = async (slug) => {
       const directSnap = await getDoc(directRef);
       if (directSnap.exists()) {
         const storeData = { id: directSnap.id, ...directSnap.data() };
-        storeCache.set(directSnap.id, storeData);
-        storeCache.set(cleanSlug, storeData);
+        setCachedStore(directSnap.id, storeData);
+        setCachedStore(cleanSlug, storeData);
         return storeData;
       }
     } catch (idErr) {
@@ -329,7 +384,7 @@ export const getStoreBySlug = async (slug) => {
         const matchedDoc = snapshot.docs.find(d => d.id === storeId);
         if (matchedDoc) {
           const storeData = { id: matchedDoc.id, ...matchedDoc.data(), slug: sSlug };
-          storeCache.set(matchedDoc.id, storeData);
+          setCachedStore(matchedDoc.id, storeData);
           return storeData;
         }
       }
