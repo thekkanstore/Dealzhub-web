@@ -7,7 +7,9 @@ const ProductCard = memo(({ product, isFavorite, toggleFavorite, viewProduct, ad
   const [imageLoaded, setImageLoaded] = useState(false);
   const { activeStore, addToStoreCart, updateStoreCartQuantity, getStoreCart } = useAppContext();
   
-  const statusText = product.isSoldOut ? 'SOLD OUT' : (product.isOutOfStock ? 'OUT OF STOCK' : '');
+  const isSoldOutFlag = Boolean(product.isSoldOut || product.status === 'soldout');
+  const isOutOfStockFlag = Boolean(product.isOutOfStock || product.status === 'outofstock');
+  const statusText = isSoldOutFlag ? 'SOLD OUT' : (isOutOfStockFlag ? 'OUT OF STOCK' : '');
   const isUnavailable = !!statusText;
   
   // Use product.images[0] if available, otherwise fallback to product.image
@@ -20,9 +22,7 @@ const ProductCard = memo(({ product, isFavorite, toggleFavorite, viewProduct, ad
   const qtyInCart = cartItem ? (cartItem.quantity || cartItem.cartQuantity || 1) : 0;
   
   const handleCardClick = (e) => {
-    if (!isUnavailable) {
-      viewProduct(product);
-    }
+    viewProduct(product);
   };
 
   const handleFavoriteClick = (e) => {
@@ -34,7 +34,7 @@ const ProductCard = memo(({ product, isFavorite, toggleFavorite, viewProduct, ad
 
   return (
     <div
-      className={`bg-white rounded-2xl p-3 transition-all duration-300 relative border border-gray-100 flex flex-col justify-between ${isUnavailable ? 'opacity-50' : 'hover:shadow-lg hover:border-gray-200 cursor-pointer'}`}
+      className={`bg-white rounded-2xl p-3 transition-all duration-300 relative border border-gray-100 flex flex-col justify-between cursor-pointer hover:shadow-lg hover:border-gray-200 ${isUnavailable ? 'opacity-65' : ''}`}
       onClick={handleCardClick}
     >
       {isUnavailable && (

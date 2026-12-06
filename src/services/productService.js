@@ -330,13 +330,15 @@ export const createNewProduct = async (productData) => {
     const productId = newProductRef.id;
 
     const isOutOfStock = Boolean(productData.isOutOfStock);
+    const isSoldOut = Boolean(productData.isSoldOut);
     const newProductData = {
       ...productData,
       id: productId,
       nameLower: productData.name?.toLowerCase(),
       searchTokens: generateSearchTokens(productData.name.toLowerCase() || ''),
-      isOutOfStock: isOutOfStock,
-      status: isOutOfStock ? 'outofstock' : 'instock',
+      isOutOfStock,
+      isSoldOut,
+      status: isOutOfStock ? 'outofstock' : (isSoldOut ? 'soldout' : 'instock'),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
       isActive: true,
@@ -378,10 +380,16 @@ export const updateProductDetails = async (
       updatedAt: serverTimestamp(),
     };
 
-    if (productData.isOutOfStock !== undefined) {
+    if (productData.isOutOfStock !== undefined || productData.isSoldOut !== undefined) {
       const isOutOfStock = Boolean(productData.isOutOfStock);
-      updatedProductData.isOutOfStock = isOutOfStock;
-      updatedProductData.status = isOutOfStock ? 'outofstock' : 'instock';
+      const isSoldOut = Boolean(productData.isSoldOut);
+      if (productData.isOutOfStock !== undefined) {
+        updatedProductData.isOutOfStock = isOutOfStock;
+      }
+      if (productData.isSoldOut !== undefined) {
+        updatedProductData.isSoldOut = isSoldOut;
+      }
+      updatedProductData.status = isOutOfStock ? 'outofstock' : (isSoldOut ? 'soldout' : 'instock');
     }
 
     await updateDoc(productRef, updatedProductData);

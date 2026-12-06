@@ -11,6 +11,7 @@ import SEO from '../../components/common/SEO';
 import { calculateScaledPrice, getProductWeightOptions } from '../../utils/measurementUtils';
 import { toast } from '../../utils/toast';
 import StoreCartDrawer from '../../components/cart/StoreCartDrawer';
+import { isStoreOwnerUser } from '../../utils/storeStatusUtils';
 
 const ProductPage = () => {
   const { productId } = useParams();
@@ -39,13 +40,18 @@ const ProductPage = () => {
   const [selectedWeight, setSelectedWeight] = useState(null);
   const [quantity, setQuantity] = useState(1);
 
-  // Check if current user owns this product
+  // Check if current user owns this product (supports UID and store email/ownership)
   const isProductOwner = useMemo(() => {
     if (!user || !selectedProduct) return false;
-    const currentUserId = user?.uid || user?.providerData?.[0]?.uid;
-    return selectedProduct.userId === currentUserId || 
-           (user.uid && selectedProduct.userId === user.uid) || 
-           (user.providerData?.[0]?.uid && selectedProduct.userId === user.providerData[0].uid);
+    const candidateIds = [
+      user?.uid,
+      user?.providerData?.[0]?.uid,
+      user?.id,
+    ].filter(Boolean);
+    if (selectedProduct.userId && candidateIds.includes(selectedProduct.userId)) {
+      return true;
+    }
+    return isStoreOwnerUser(selectedProduct.store, user);
   }, [user, selectedProduct]);
 
   useEffect(() => {
@@ -219,7 +225,9 @@ const ProductPage = () => {
     );
   }
 
-  const statusText = selectedProduct.isSoldOut ? 'SOLD OUT' : (selectedProduct.isOutOfStock ? 'OUT OF STOCK' : '');
+  const isSoldOutFlag = Boolean(selectedProduct.isSoldOut || selectedProduct.status === 'soldout');
+  const isOutOfStockFlag = Boolean(selectedProduct.isOutOfStock || selectedProduct.status === 'outofstock');
+  const statusText = isSoldOutFlag ? 'SOLD OUT' : (isOutOfStockFlag ? 'OUT OF STOCK' : '');
   const isUnavailable = !!statusText;
 
   // Determine which images to display

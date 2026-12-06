@@ -189,10 +189,11 @@ const ProductForm = ({
     }
 
     const initialOutOfStock = Boolean(initialData?.isOutOfStock || initialData?.status === 'outofstock');
+    const initialSoldOut = Boolean(initialData?.isSoldOut || initialData?.status === 'soldout');
     setIsOutOfStock(initialOutOfStock);
-    setStatus(initialOutOfStock ? 'outofstock' : (initialData?.status || 'instock'));
+    setIsSoldOut(initialSoldOut);
+    setStatus(initialOutOfStock ? 'outofstock' : (initialSoldOut ? 'soldout' : 'instock'));
     setIsSecondHand(initialData?.isSecondHand || false);
-    setIsSoldOut(initialData?.isSoldOut || false);
     setSubcategoryIds(initialData?.subcategoryIds || []);
     
     // Handle existing images for edit mode
@@ -639,10 +640,12 @@ const ProductForm = ({
             const nextStatus = e.target.value;
             setStatus(nextStatus);
             setIsOutOfStock(nextStatus === 'outofstock');
+            setIsSoldOut(nextStatus === 'soldout');
           }}
         >
           <option value="instock">In Stock</option>
           <option value="outofstock">Out of Stock</option>
+          <option value="soldout">Sold Out</option>
         </select>
       </div>
 
@@ -664,7 +667,7 @@ const ProductForm = ({
             onChange={(e) => {
               const checked = e.target.checked;
               setIsOutOfStock(checked);
-              setStatus(checked ? 'outofstock' : 'instock');
+              setStatus(checked ? 'outofstock' : (isSoldOut ? 'soldout' : 'instock'));
             }}
             className="mr-2 w-4 h-4"
           />
@@ -675,7 +678,11 @@ const ProductForm = ({
           <input
             type="checkbox"
             checked={isSoldOut}
-            onChange={(e) => setIsSoldOut(e.target.checked)}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setIsSoldOut(checked);
+              setStatus(isOutOfStock ? 'outofstock' : (checked ? 'soldout' : 'instock'));
+            }}
             className="mr-2 w-4 h-4"
           />
           <span className="text-sm text-[#524B6B]">Sold Out</span>
