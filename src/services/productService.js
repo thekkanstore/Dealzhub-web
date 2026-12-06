@@ -16,45 +16,22 @@ import {
 import { db } from '../firebase';
 import { getStoreById, getStoresByIds } from './storeFirestoreService';
 import { deleteMultipleImages } from './firebaseStorageService';
+import { getStoreSubscriptionState } from '../utils/storeStatusUtils';
 
 export const isStoreSubscriptionValid = (store) => {
   if (!store) return false;
-  
-  const status = store.vendorStatus?.toLowerCase();
-  if (status !== 'approved' && status !== 'private') {
-    return false;
-  }
-
-  if (store.paymentStatus && store.paymentStatus.toLowerCase() !== 'paid') {
-    return false;
-  }
-
-  if (store.subscriptionEndDate) {
-    const endDate = store.subscriptionEndDate.toDate ? store.subscriptionEndDate.toDate() : new Date(store.subscriptionEndDate);
-    if (new Date() > endDate) {
-      return false; // Subscription expired
-    }
-  }
-
-  return true;
+  return getStoreSubscriptionState(store).canManageProducts;
 };
 
 /**
  * Attaches store metadata to an array of products efficiently.
- * Eliminates N+1 queries by leveraging existing embedded store objects, in-memory cache,
- * and batched queries via getStoresByIds.
+ * Eliminates N+1 queries by leveraging TTL-cached batched queries via getStoresByIds.
  */
 export const attachStoresToProducts = async (products = []) => {
   if (!Array.isArray(products) || products.length === 0) return [];
 
-  const missingStoreIds = [];
-  products.forEach((product) => {
-    if (product.storeId && (!product.store || !product.store.vendorStatus)) {
-      missingStoreIds.push(product.storeId);
-    }
-  });
-
-  const storeMap = await getStoresByIds(missingStoreIds);
+  const storeIds = products.map((product) => product.storeId).filter(Boolean);
+  const storeMap = await getStoresByIds(storeIds);
 
   return products.map((product) => {
     const fetchedStore = product.storeId ? storeMap.get(product.storeId) : null;

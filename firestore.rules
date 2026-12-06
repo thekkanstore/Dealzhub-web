@@ -1,0 +1,103 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: Check if caller is an administrator
+    function isAdmin() {
+      return request.auth != null && (
+        request.auth.token.admin == true ||
+        (request.auth.token.email != null &&
+          request.auth.token.email.lower() in ['admin@example.com', 'admin@dealzhub.co.in', 'thekkantech@gmail.com'])
+      );
+    }
+
+    // Helper: Check if caller is the store owner (by Firebase UID or normalized email)
+    function isStoreOwner(storeData) {
+      return request.auth != null && (
+        request.auth.uid == storeData.userId ||
+        (request.auth.token.email != null && storeData.email is string &&
+          request.auth.token.email.lower() == storeData.email.lower()) ||
+        isAdmin()
+      );
+    }
+
+    // 1. Categories & Subcategories: Public read, Admin/Auth write
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /sub_categories/{subId} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // 2. Stores: Public read; Store owner or Admin can create/update/delete
+    match /stores/{storeId} {
+      allow read: if true;
+      allow create: if request.auth != null;
+      allow update: if isStoreOwner(resource.data) || (
+        resource == null && request.auth != null
+      );
+      allow delete: if request.auth != null && (
+        request.auth.uid == resource.data.userId ||
+        isAdmin()
+      );
+    }
+
+    // 3. Products: Public read; Store owner (by UID, store doc, or email) or Admin can write
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if request.auth != null && (
+        request.resource.data.userId == request.auth.uid ||
+        request.resource.data.store.userId == request.auth.uid ||
+        (request.auth.token.email != null &&
+          request.resource.data.store.email is string &&
+          request.auth.token.email.lower() == request.resource.data.store.email.lower()) ||
+        (request.resource.data.storeId is string &&
+          exists(/databases/$(database)/documents/stores/$(request.resource.data.storeId)) &&
+          isStoreOwner(get(/databases/$(database)/documents/stores/$(request.resource.data.storeId)).data)) ||
+        isAdmin()
+      );
+      allow update, delete: if request.auth != null && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.store.userId == request.auth.uid ||
+        (request.auth.token.email != null &&
+          resource.data.store.email is string &&
+          request.auth.token.email.lower() == resource.data.store.email.lower()) ||
+        (resource.data.storeId is string &&
+          exists(/databases/$(database)/documents/stores/$(resource.data.storeId)) &&
+          isStoreOwner(get(/databases/$(database)/documents/stores/$(resource.data.storeId)).data)) ||
+        isAdmin()
+      );
+    }
+
+    // 4. Users: Customers/Vendors access own document; Admin has full access to all users
+    match /users/{userId} {
+      allow read, write: if request.auth != null && (
+        request.auth.uid == userId ||
+        (resource != null && resource.data.userId == request.auth.uid) ||
+        (request.auth.token.email != null && resource != null && resource.data.email is string &&
+          request.auth.token.email.lower() == resource.data.email.lower()) ||
+        isAdmin()
+      );
+    }
+
+    // 5. App Banners & Config: Public read, Admin write
+    match /banners/{bannerId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /appConfig/{configId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 6. Default Fallback: Public read, Admin write
+    match /{document=**} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
