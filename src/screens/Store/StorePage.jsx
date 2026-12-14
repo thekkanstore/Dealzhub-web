@@ -8,7 +8,7 @@ import noDataFound from '../../assets/images/noDataFound@3x.png';
 import VirtualizedProductGrid from '../../components/common/VirtualizedProductGrid';
 import { fetchAllProducts, fetchProductsByStoreAndCategory } from '../../services/productService';
 import QRCode from 'qrcode';
-import { Download, Store as StoreIcon, Phone, MapPin, Copy, Check, ShoppingCart, ArrowRight } from 'lucide-react';
+import { Download, Store as StoreIcon, Phone, MapPin, Copy, Check, ShoppingCart, ArrowRight, Search, X } from 'lucide-react';
 import appLogo from '../../assets/images/appLogo@2x.png';
 import { getCategoryById, getActiveCategories, updateUserRole } from '../../services/firestore';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
@@ -42,6 +42,8 @@ const StorePage = () => {
   const [categories, setCategories] = useState([]);
   // State for products
   const [products, setProducts] = useState([]);
+  const [allStoreProducts, setAllStoreProducts] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
   const [isLoadingProducts, setIsLoadingProducts] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [lastDoc, setLastDoc] = useState(null);
@@ -155,6 +157,8 @@ const StorePage = () => {
     if (!targetId && !targetSlug) return;
 
     let isCancelled = false;
+    setSearchQuery('');
+    setAllStoreProducts([]);
     const fetchStoreDetails = async (showSpinner = true) => {
       if (showSpinner) setIsStoreLoading(true);
       try {
@@ -412,6 +416,7 @@ const StorePage = () => {
         }
 
         // Also query products of this store to collect any categoryIds used by its products
+        // and keep the full store catalog ready for instant shop-wide / category search
         const storeDocId = store.id || storeId;
         if (storeDocId) {
           try {
@@ -420,12 +425,20 @@ const StorePage = () => {
               where('storeId', '==', storeDocId)
             );
             const snap = await getDocs(q);
-            snap.docs.forEach(docSnap => {
-              const p = docSnap.data();
-              if (p.categoryId && !catIds.includes(p.categoryId)) {
-                catIds.push(p.categoryId);
+            const fullCatalog = snap.docs.map(docSnap => {
+              const p = { id: docSnap.id, ...docSnap.data(), store };
+              const pCatId = p.categoryId || p.category?.id;
+              if (pCatId && !catIds.includes(pCatId)) {
+                catIds.push(pCatId);
               }
+              return p;
             });
+            fullCatalog.sort((a, b) => {
+              const aMs = a.createdAt?.toMillis ? a.createdAt.toMillis() : (a.createdAt?.seconds ? a.createdAt.seconds * 1000 : 0);
+              const bMs = b.createdAt?.toMillis ? b.createdAt.toMillis() : (b.createdAt?.seconds ? b.createdAt.seconds * 1000 : 0);
+              return bMs - aMs;
+            });
+            setAllStoreProducts(fullCatalog);
           } catch (err) {
             console.warn('Error fetching store product categories:', err);
           }
@@ -516,17 +529,42 @@ const StorePage = () => {
     setSelectedSubCategoryId(null); // Reset sub-category filter on main category change
   }, [storeId, selectedCategory]);
 
-  const filteredProducts = useMemo(() => {
-    if (!selectedSubCategoryId) {
-      return products;
-    }
-    const selectedSub = subCategories.find(s => s.id === selectedSubCategoryId);
-    const targetIds = selectedSub?.matchedIds || [selectedSubCategoryId];
+  const trimmedSearch = searchQuery.trim();
+  const selectedCategoryObj = useMemo(
+    () => categories.find(c => c.id === selectedCategory) || null,
+    [categories, selectedCategory]
+  );
 
-    return products.filter((p) =>
-      p.subcategoryIds?.some(id => targetIds.includes(id))
-    );
-  }, [products, selectedSubCategoryId, subCategories]);
+  const filteredProducts = useMemo(() => {
+    let baseList = trimmedSearch ? allStoreProducts : products;
+
+    if (trimmedSearch && selectedCategory && selectedCategory !== 'all') {
+      baseList = baseList.filter(
+        (p) => p.categoryId === selectedCategory || p.category?.id === selectedCategory
+      );
+    }
+
+    if (selectedSubCategoryId) {
+      const selectedSub = subCategories.find(s => s.id === selectedSubCategoryId);
+      const targetIds = selectedSub?.matchedIds || [selectedSubCategoryId];
+      baseList = baseList.filter((p) =>
+        p.subcategoryIds?.some(id => targetIds.includes(id))
+      );
+    }
+
+    if (trimmedSearch) {
+      const searchWords = trimmedSearch.toLowerCase().split(/\s+/).filter(Boolean);
+      baseList = baseList.filter((p) => {
+        const productNameLower = (p.name || p.nameLower || '').toLowerCase();
+        const tokens = Array.isArray(p.searchTokens) ? p.searchTokens : [];
+        return searchWords.every((word) =>
+          productNameLower.includes(word) || tokens.includes(word)
+        );
+      });
+    }
+
+    return baseList;
+  }, [trimmedSearch, allStoreProducts, products, selectedCategory, selectedSubCategoryId, subCategories]);
 
   // Robust image loader for canvas to avoid CORS/cache errors with remote images
   const loadQrImage = async (url) => {
@@ -1051,6 +1089,34 @@ const StorePage = () => {
               onCategoryClick={handleCategoryClick}
             />)}
 
+          {/* Shop Product Search Bar */}
+          <div className="max-w-7xl mx-auto px-4 mt-1 mb-4">
+            <div className="relative max-w-xl">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  selectedCategory && selectedCategory !== 'all'
+                    ? `Search in ${selectedCategoryObj?.name || 'category'}...`
+                    : 'Search all products in this store...'
+                }
+                className="w-full pl-10 pr-10 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:bg-white focus:border-primaryButtonBackgroundColor focus:ring-2 focus:ring-primaryButtonBackgroundColor/15 transition-all"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear product search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5 rounded-full cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Subcategory Filter Chips */}
           {selectedCategory && subCategories.length > 0 && (
             <div 
@@ -1087,14 +1153,14 @@ const StorePage = () => {
 
           <div className="mt-8 max-w-7xl mx-auto px-4 py-8">
             <h2 className="text-2xl font-bold mb-4">Products</h2>
-            {filteredProducts.length > 0 || isLoadingProducts ? (
+            {filteredProducts.length > 0 || (!trimmedSearch && isLoadingProducts) ? (
               <>
                 <VirtualizedProductGrid
                   products={filteredProducts}
-                  isLoading={isLoadingProducts}
+                  isLoading={!trimmedSearch && isLoadingProducts}
                   showCart={true}
                 />
-                {hasMore && (
+                {hasMore && !trimmedSearch && (
                   <div ref={observerTarget} className="flex justify-center mt-8 min-h-[50px]">
                     {isLoadingMore && <LoadingSpinner />}
                   </div>
@@ -1104,13 +1170,31 @@ const StorePage = () => {
               <div className="bg-white rounded-lg p-12 text-center">
                 <img src={noDataFound} alt="No Products Found" className="w-48 h-48 mx-auto mb-6" loading="lazy" />
                 <h2 className="text-2xl font-medium mb-2">
-                  {selectedCategory ? "This category doesn't have any products" : "No products available"}
+                  {trimmedSearch
+                    ? `No products matching "${trimmedSearch}"`
+                    : selectedCategory
+                    ? "This category doesn't have any products"
+                    : "No products available"}
                 </h2>
                 <p className="text-gray-600 mb-6">
-                  {selectedCategory ? "Select a different category or check back later." : "Check back later for new products."}
+                  {trimmedSearch
+                    ? (selectedCategory && selectedCategory !== 'all'
+                        ? `Try another search term or switch to "All" categories.`
+                        : "Try checking your spelling or searching a different keyword.")
+                    : selectedCategory
+                    ? "Select a different category or check back later."
+                    : "Check back later for new products."}
                 </p>
                 <div className="w-full flex items-center justify-center px-4">
-                  {isStoreOwner ? (
+                  {trimmedSearch ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="w-full max-w-xs sm:w-auto min-w-[200px] px-8 py-3 bg-primaryButtonBackgroundColor text-white font-semibold rounded-full shadow-sm hover:shadow-md transition-all duration-300 ease-in-out hover:scale-[1.02] active:scale-[0.98] text-sm whitespace-nowrap cursor-pointer"
+                    >
+                      Clear Search
+                    </button>
+                  ) : isStoreOwner ? (
                     isPaymentPending ? (
                       <button
                         onClick={() => {
